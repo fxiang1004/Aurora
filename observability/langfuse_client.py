@@ -9,11 +9,18 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 
 def is_langfuse_configured() -> bool:
-    """Check whether both Langfuse API keys are available."""
-    return bool(
-        os.getenv("LANGFUSE_PUBLIC_KEY")
-        and os.getenv("LANGFUSE_SECRET_KEY")
-    )
+    """Check whether both Langfuse API keys are present and not placeholders."""
+    def _real_value(name: str) -> bool:
+        val = os.getenv(name, "").strip().strip("\"'")
+        if not val:
+            return False
+        upper = val.upper()
+        return not (
+            upper.startswith(("PASTE_YOUR", "YOUR_", "REPLACE_"))
+            or "KEY_HERE" in upper
+        )
+
+    return _real_value("LANGFUSE_PUBLIC_KEY") and _real_value("LANGFUSE_SECRET_KEY")
 
 
 def get_langfuse_client():

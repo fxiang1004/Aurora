@@ -15,6 +15,16 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 load_dotenv(BASE_DIR / ".env", override=False)
 
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+def get_gemini_api_key():
+    """Return a non-placeholder GEMINI_API_KEY from the environment, or empty string."""
+    key = os.getenv("GEMINI_API_KEY", "").strip().strip("\"'")
+    if not key:
+        return ""
+    upper = key.upper()
+    if upper.startswith(("PASTE_YOUR", "YOUR_", "REPLACE_")) or "API_KEY_HERE" in upper:
+        return ""
+    return key
 OFFICER_USERNAME = os.getenv("OFFICER_USERNAME", "officer").strip()
 OFFICER_PASSWORD = os.getenv("OFFICER_PASSWORD", "HackFusion@2026")
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin").strip()
@@ -235,7 +245,8 @@ PRIORITIES = ["Low", "Medium", "High", "Critical"]
 STATUSES = ["Pending", "Under review", "Forwarded", "Work in progress",
             "Awaiting verification", "Resolved", "Rejected", "Needs human review"]
 SENSITIVE_WORDS = ["harass", "threat", "violence", "assault", "abuse", "rape", "self-harm",
-                   "suicid", "धमकी", "छळ", "हिंसा", "मारहाण"]
+                   "suicid", "exposed wire", "electric shock", "electrical hazard",
+                   "धमकी", "छळ", "छेडछाड", "छेड़छाड़", "हिंसा", "मारहाण", "असुरक्षित", "शॉक", "करंट"]
 
 def now():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -439,14 +450,14 @@ def path_for(rel):
 
 def fallback_analysis(text):
     t = text.lower()
-    cat = ("Roads & potholes" if any(x in t for x in ["pothole","road","रस्ता","खड्डा"]) else
-           "Water supply" if any(x in t for x in ["water","पाणी","pipeline","tap"]) else
-           "Drainage & sewage" if any(x in t for x in ["drain","sewage","gutter","नाली"]) else
-           "Garbage & sanitation" if any(x in t for x in ["garbage","waste"," कचरा","कचरा"]) else
-           "Streetlights" if any(x in t for x in ["streetlight","street light","lamp","अंधार"]) else
-           "Public infrastructure" if any(x in t for x in ["footpath","park","public toilet","bridge"]) else "Other")
+    cat = ("Roads & potholes" if any(x in t for x in ["pothole","road","रस्ता","खड्डा","सड़क","सडक","गड्डा"]) else
+           "Water supply" if any(x in t for x in ["water","पाणी","पानी","pipeline","tap","नल","गळती","लीकेज"]) else
+           "Drainage & sewage" if any(x in t for x in ["drain","sewage","gutter","नाली","नाला","गटर","सांडपाणी"]) else
+           "Garbage & sanitation" if any(x in t for x in ["garbage","waste","कचरा","सफाई","स्वच्छता","कूड़ा"]) else
+           "Streetlights" if any(x in t for x in ["streetlight","street light","lamp","अंधार","अंधेरा","बत्ती","स्ट्रीटलाइट","वीज","बिजली"]) else
+           "Public infrastructure" if any(x in t for x in ["footpath","park","public toilet","bridge","उद्यान","पूल","फुटपाथ"]) else "Other")
     risk = "Sensitive" if any(w in t for w in SENSITIVE_WORDS) else "Normal"
-    pri = "Critical" if risk == "Sensitive" else ("High" if any(x in t for x in ["accident","danger","urgent","overflow","school"]) else "Medium")
+    pri = "Critical" if risk == "Sensitive" else ("High" if any(x in t for x in ["accident","danger","urgent","overflow","school","अपघात","धोका","खतरा","तातडी"]) else "Medium")
     dept = {"Roads & potholes":"Roads Department","Water supply":"Water Supply Department",
             "Drainage & sewage":"Drainage Department","Garbage & sanitation":"Sanitation Department",
             "Streetlights":"Electrical Department","Public infrastructure":"Public Works Department",
@@ -467,7 +478,7 @@ def extract_json(text):
         return json.loads(cleaned[a:b+1])
 
 def analyse(text, language):
-    key = os.getenv("GEMINI_API_KEY", "").strip()
+    key = get_gemini_api_key()
     if not key:
         return fallback_analysis(text), "Demo rules"
     try:
@@ -491,27 +502,42 @@ Complaint: {text}"""
                 "reason":str(x.get("reason","Officer verification required."))[:500],
                 "recommended_action":str(x.get("recommended_action","Inspect the site."))[:500]}, "Gemini AI"
     except Exception as e:
-        st.warning(f"Gemini unavailable ({type(e).__name__}); demo rules are being used.")
+        if "API_KEY_INVALID" in str(e) or "API key not valid" in str(e):
+            st.warning("GEMINI_API_KEY in .env is invalid. Update it with a valid key from Google AI Studio and restart the app; demo rules are being used.")
+        else:
+            st.warning(f"Gemini unavailable ({type(e).__name__}); demo rules are being used.")
         return fallback_analysis(text), "Demo rules"
 
 def transcribe(audio):
-    key = os.getenv("GEMINI_API_KEY", "").strip()
+    key = get_gemini_api_key()
     if not key:
-        raise RuntimeError("Add GEMINI_API_KEY to your .env file.")
+        raise RuntimeError("Gemini API key is missing or still set to a placeholder. Add a valid GEMINI_API_KEY to your .env file and restart the app.")
     from google import genai
     from google.genai import types
     client = genai.Client(api_key=key)
     part = types.Part.from_bytes(data=audio.getvalue(), mime_type=audio.type or "audio/wav")
-    with ai_trace("voice_transcription"):
-        response = client.models.generate_content(model=GEMINI_MODEL, contents=[
-            "Transcribe faithfully in the original language (English, Hindi or Marathi). Return only the transcript.", part])
+    try:
+        with ai_trace("voice_transcription"):
+            response = client.models.generate_content(model=GEMINI_MODEL, contents=[
+                "Transcribe faithfully in the original language (English, Hindi or Marathi). Return only the transcript.", part])
+    except Exception as e:
+        if "API_KEY_INVALID" in str(e) or "API key not valid" in str(e):
+            raise RuntimeError("GEMINI_API_KEY in .env was rejected as invalid. Add a valid key from Google AI Studio and restart the app.") from e
+        raise
     if not (response.text or "").strip():
         raise ValueError("No speech was detected.")
     return response.text.strip()
 
-STOP = {"the","and","for","with","this","that","have","from","there","their","please","want","need","hai","aur","tha"}
+STOP = {
+    "the","and","for","with","this","that","have","from","there","their","please","want","need",
+    "near","very","not","are","was","has","been","our","your","about","issue","complaint",
+    "hai","aur","tha","nahi","mein","ke","ka","ki","ko","se","par","yaha","yahan",
+    "है","हैं","नहीं","में","के","का","की","को","से","पर","और","यह","यहाँ","यहा","रहा","रही","हमें","हमारी","हमारे",
+    "आहे","आहेत","नाही","मध्ये","येथे","आणि","या","ही","हा","त्या","आमच्या","आमचे","असून","कृपया",
+}
 def wordset(text):
-    return {w for w in re.findall(r"\w+", str(text).lower()) if len(w)>2 and w not in STOP}
+    tokens = re.findall(r"[^\s,.;:!?()\[\]{}\"'/\\|–—-]+", str(text).lower())
+    return {w for w in tokens if len(w) > 2 and w not in STOP}
 def similarity(a,b):
     x,y=wordset(a),wordset(b)
     if not x or not y: return 0.0
@@ -558,10 +584,10 @@ def redact_image(source_path):
         return None
 
 def gemini_image_compare(before_path, after_path, description):
-    key=os.getenv("GEMINI_API_KEY","").strip()
+    key=get_gemini_api_key()
     if not key:
         return {"result":"Human review required","confidence":"Not assessed",
-                "details":"Gemini key unavailable. Officer must visually compare the evidence."}
+                "details":"Gemini key unavailable or still set to a placeholder. Officer must visually compare the evidence."}
     try:
         from google import genai
         from google.genai import types
@@ -581,6 +607,9 @@ This is decision support only: never automatically close a complaint."""
                 "confidence":str(x.get("confidence","Low"))[:20],
                 "details":str(x.get("details","Officer review required."))[:1000]}
     except Exception as e:
+        if "API_KEY_INVALID" in str(e) or "API key not valid" in str(e):
+            return {"result":"Inconclusive","confidence":"Low",
+                    "details":"GEMINI_API_KEY in .env is invalid. Update it with a valid key from Google AI Studio and restart the app."}
         return {"result":"Inconclusive","confidence":"Low",
                 "details":f"AI comparison unavailable ({type(e).__name__}); officer must compare manually."}
 
@@ -718,14 +747,25 @@ def guard_untrusted_text(case_id, text):
     return hits
 
 def image_fingerprint(path):
-    import cv2
-    import numpy as np
     data=Path(path).read_bytes(); sha=hashlib.sha256(data).hexdigest()
-    im=cv2.imread(str(path),cv2.IMREAD_GRAYSCALE)
-    if im is None: return sha,None
-    small=cv2.resize(im,(32,32)); dct=cv2.dct(np.float32(small)); block=dct[:8,:8].flatten()[1:]
-    med=float(np.median(block)); ph=''.join('1' if v>med else '0' for v in block)
-    return sha,ph
+    try:
+        import cv2
+        import numpy as np
+        im=cv2.imread(str(path),cv2.IMREAD_GRAYSCALE)
+        if im is None: return sha,None
+        small=cv2.resize(im,(32,32)); dct=cv2.dct(np.float32(small)); block=dct[:8,:8].flatten()[1:]
+        med=float(np.median(block)); ph=''.join('1' if v>med else '0' for v in block)
+        return sha,ph
+    except Exception:
+        try:
+            from PIL import Image
+            import numpy as np
+            im=Image.open(path).convert("L").resize((9,8))
+            arr=np.asarray(im,dtype=np.float32)
+            diff=arr[:,1:]>arr[:,:-1]
+            return sha,''.join('1' if bool(v) else '0' for v in diff.flatten())
+        except Exception:
+            return sha,None
 
 def hamming(a,b):
     if not a or not b or len(a)!=len(b): return 999
@@ -845,7 +885,7 @@ if "auth_role" not in st.session_state:
                 ap=st.text_input("Administrator password",type="password")
                 admin_go=st.form_submit_button("Login to administrator portal",type="primary",use_container_width=True)
             if admin_go:
-                if hmac.compare_digest(au.strip(),ADMIN_USERNAME) and hmac.compare_digest(ap,ADMIN_PASSWORD):
+                if ADMIN_PASSWORD and hmac.compare_digest(au.strip(),ADMIN_USERNAME) and hmac.compare_digest(ap,ADMIN_PASSWORD):
                     st.session_state.update(auth_role="admin",auth_user_id="ADMIN",auth_name="System Administrator")
                     st.rerun()
                 st.error("Incorrect administrator credentials.")
@@ -884,9 +924,14 @@ if role=="user":
         audio=st.audio_input("🎙️ Record your complaint")
         if st.button("Transcribe voice",disabled=audio is None):
             try:
-                with st.spinner("Transcribing..."): st.session_state["draft_complaint"]=transcribe(audio)
+                with st.spinner("Transcribing..."):
+                    transcript=transcribe(audio)
+                st.session_state["draft_complaint"]=transcript
+                st.session_state["voice_transcribed"]=True
                 st.success("Transcript ready. Review it before submission.")
             except Exception as e: st.error(str(e))
+        if st.session_state.get("voice_transcribed"):
+            st.caption("Voice transcript loaded into the complaint box below. This submission will be tagged as Web (Voice).")
         category_rows=snap["grievance_category_master"]
         cat_labels={f"{x['category_id']} · {x['category']} — {x['subcategory']}":x["category_id"] for x in category_rows}
         selected_label=st.selectbox("Policy category / issue type",list(cat_labels))
@@ -945,18 +990,26 @@ if role=="user":
                     due=(datetime.strptime(created,"%Y-%m-%d %H:%M:%S")+timedelta(days=eff["sla_days"])).strftime("%Y-%m-%d %H:%M:%S")
                     escalation_due=(datetime.strptime(due,"%Y-%m-%d %H:%M:%S")+timedelta(hours=eff["escalation_hours"][0])).strftime("%Y-%m-%d %H:%M:%S")
                     category_display=eff["master"]["category"]+" — "+eff["master"]["subcategory"]
+                    source_label="Web (Voice)" if st.session_state.get("voice_transcribed") else "Web"
                     row={"id":cid,"created":created,"name":uname,"contact":contact.strip(),"language":language,
                          "complaint":complaint.strip(),"category":category_display,"priority":policy_priority,
                          "summary":result["translated_summary"],"department":eff["department"]["department_name"],
                          "status":"Needs human review" if review else "Pending","risk":"Sensitive" if protected else result["risk"],
                          "duplicate_of":duplicate,"eta_days":eff["sla_days"],"user_id":uid,"officer_note":"","updated":created,
                          "latitude":lat or None,"longitude":lon or None,"address_hint":address.strip(),"photo_path":photo_rel,
-                         "public_summary":redact_text(result["translated_summary"]),"call_consent":int(call_consent),"source":"Web","sla_due":due,
+                         "public_summary":redact_text(result["translated_summary"]),"call_consent":int(call_consent),"source":source_label,"sla_due":due,
                          "policy_version":version,"policy_category_id":category_id,"taluka":taluka,
                          "intake_answers":json.dumps(answers,ensure_ascii=False),"policy_review_required":int(eff["human_review"]),
                          "identity_hiding":int(eff["identity_hiding"]),"escalation_hours":"|".join(map(str,eff["escalation_hours"])),
                          "escalation_level":0,"escalation_due":escalation_due,"top_level_overdue":0}
                     save_case(row)
+                    if source_label=="Web (Voice)":
+                        event(cid,uname,"Voice complaint transcribed","Complaint text was generated via Gemini voice transcription and reviewed by citizen.")
+                    if duplicate:
+                        event(cid,"Similarity engine","Potential duplicate detected",f"Matched {duplicate} ({matches[0]['score']:.0%} similarity); routed for human review.")
+                    if result["risk"]=="Sensitive" or protected:
+                        event(cid,"Policy engine","Sensitive case safeguard applied","Restricted handling and mandatory human review enabled.")
+                    st.session_state.pop("voice_transcribed",None)
                     if photo_rel: record_evidence(cid,"before",photo_rel,lat or None,lon or None)
                     st.success(f"Report submitted. Your tracking ID is **{cid}**.")
                     st.write("**AI engine:**",engine)
@@ -981,6 +1034,9 @@ if role=="user":
                     st.write("**Complaint:**",r["complaint"])
                     st.write("**Summary:**",r["summary"])
                     st.write("**Department:**",r["department"])
+                    st.write("**Language / Source:**",r.get("language") or "Unspecified","·",r.get("source") or "Web")
+                    st.write("**Risk:**",r.get("risk") or "Normal")
+                    if r.get("duplicate_of"): st.warning(f"Potential duplicate of: {r['duplicate_of']}")
                     st.write("**Location:**",r.get("address_hint") or "Not supplied")
                     if r.get("officer_note"): st.info("Officer update: "+str(r["officer_note"]))
                     st.markdown("**Full activity history**"); timeline(r["id"])
@@ -1001,7 +1057,11 @@ if role=="user":
             addr_value=st.text_input("Area / landmark",value=d['address_hint'] or "",key="resume_draft_addr")
             if st.button("Save draft changes"):
                 save_extension_draft(uid,text_value,d['category'],addr_value,d['latitude'],d['longitude'],d['draft_id']); st.success("Draft saved.")
-            st.info("When ready, copy the draft into Submit civic issue to complete the policy-required fields and submit. Submission is not duplicated by saving a draft.")
+            if st.button("Load draft into Submit civic issue"):
+                st.session_state["draft_complaint"]=text_value
+                st.session_state.pop("voice_transcribed",None)
+                st.success("Draft loaded. Switch to Submit civic issue to complete the required fields and submit.")
+            st.info("Submission is not duplicated by saving a draft.")
         else: st.info("No saved drafts yet.")
         with st.form("new_saved_draft"):
             st.subheader("Save an unfinished report")
@@ -1025,7 +1085,7 @@ else:
         st.caption("Use Policy control and Extension operations to demonstrate the seven HackFusion extensions.")
     elif page=="System status":
         header("System status","Configuration checks for the local HackFusion demonstration.")
-        st.write("Gemini API key:", "Configured" if os.getenv("GEMINI_API_KEY","").strip() else "Not configured")
+        st.write("Gemini API key:", "Configured" if get_gemini_api_key() else "Not configured (add a valid GEMINI_API_KEY to .env)")
         try:
             from observability.langfuse_client import check_langfuse_connection
             ok,msg=check_langfuse_connection()
@@ -1078,13 +1138,14 @@ else:
                     if col in filtered: mask=mask | filtered[col].fillna("").astype(str).str.lower().str.contains(q,regex=False)
                 filtered=filtered[mask]
             st.caption(f"Showing {len(filtered)} of {len(cases)} reports.")
-            st.dataframe(filtered[["id","created","category","priority","department","status","risk","eta_days"]],use_container_width=True,hide_index=True)
+            st.dataframe(filtered[["id","created","language","source","category","priority","department","status","risk","duplicate_of","eta_days"]],use_container_width=True,hide_index=True)
             if len(filtered):
                 cid=st.selectbox("Select report",filtered.id.tolist())
                 r=cases[cases.id==cid].iloc[0]
                 st.subheader(f"{cid} · {r['category']}")
                 st.write("**Complaint:**",r["complaint"])
                 st.write("**AI summary:**",r["summary"])
+                st.write("**Language / Source:**",r.get("language") or "Unspecified","·",r.get("source") or "Web")
                 st.write("**Citizen:**",r["name"],"·",r["contact"])
                 st.write("**Area:**",r.get("address_hint") or "Not supplied")
                 st.write("**Potential duplicate:**",r.get("duplicate_of") or "None flagged")
@@ -1169,6 +1230,7 @@ else:
                                 f"Repair evidence AI: {result['result']} ({result['confidence']}). Officer decision: {decision}.")
                     event(cid,"Officer","Repair verification decision",decision)
                     st.success("Decision recorded in the grievance history.")
+                    st.rerun()
     elif page=="Hotspot & root-cause":
         header("Civic hotspots & recurring issues","Cluster GPS-tagged reports to identify areas needing field inspection.")
         hotspots=hotspot_report(cases)
