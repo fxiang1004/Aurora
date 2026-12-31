@@ -1,0 +1,6 @@
+streamlit>=1.39
+pandas>=2.1
+python-dotenv>=1.0
+google-genai>=1.0
+langfuse>=3.0,<6
+Pillow>=10.0

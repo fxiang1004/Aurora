@@ -1,0 +1,12 @@
+{
+  "python_syntax": "passed",
+  "embedded_policy_bundle_bytes": 16170,
+  "langfuse_generation_spans": 3,
+  "login_roles": [
+    "citizen",
+    "officer",
+    "administrator"
+  ],
+  "hackfusion_extensions": 7,
+  "source_policy_archive_included": true
+}
